@@ -1,0 +1,120 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>SignalBridge</title>
+<meta name="claude:search" content="SignalBridge is a dark, mobile-first trading signal terminal prototype. Paste a text signal to parse and validate it, run a demo simulation on sample prices, and review history, charts and alerts.">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#050912;--card:#0c1424;--line:#1d2a42;--tx:#e8eef8;--mut:#8b9ab5;--up:#35d69a;--dn:#ff6274;--warn:#f4bd50;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.45 Archivo,system-ui,sans-serif}
+header,main{max-width:760px;margin:auto;padding:14px}header{display:flex;justify-content:space-between;align-items:center}
+.brand{display:flex;gap:9px;align-items:center;font-weight:800;font-size:19px}main{padding-bottom:96px}
+h1{font-size:24px;margin:4px 0 12px}h2{font-size:16px;margin:0 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:13px;margin-bottom:10px;overflow-x:auto}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}.grid .card{margin:0}.grid b{display:block;font-size:24px}
+.mut{color:var(--mut);font-size:13px}.up{color:var(--up)}.dn{color:var(--dn)}.warn{color:var(--warn)}
+button,input,select,textarea{font:inherit;font-size:16px;color:var(--tx);background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:9px 12px;max-width:100%}
+input,textarea,select{width:100%;margin:4px 0}input[type=checkbox]{width:auto;margin-right:8px}
+button{cursor:pointer}.pri{background:var(--up);color:#03140d;border:0;font-weight:600}
+:focus-visible{outline:2px solid var(--up)}
+.row{display:flex;justify-content:space-between;gap:8px;align-items:center}pre{white-space:pre-wrap;background:var(--bg);padding:10px;border-radius:8px;margin:8px 0}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom,0px)}
+nav button{flex:1;border:0;background:none;color:var(--mut);font-size:12px;padding:14px 2px}nav button.on{color:var(--up);font-weight:600}nav .desk{display:none}
+@media(min-width:900px){body{padding-left:180px}nav{top:0;right:auto;width:180px;flex-direction:column;padding-top:70px}nav button{flex:0;text-align:left;font-size:15px;padding:12px 20px}nav .desk{display:block}}
+</style></head><body>
+<header><div class="brand"><svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="#35d69a" stroke-width="2.5" aria-hidden="true"><path d="M3 24Q16 2 29 24M3 24h26M10 16v8M16 13v11M22 16v8"/></svg>SignalBridge</div><button id="bell">Alerts</button></header>
+<main id="app"></main><nav id="nav"></nav>
+<script>
+const PAIRS=['EURUSD','GBPUSD','USDJPY','AUDUSD','USDCAD','XAUUSD'],KEY='sb1';
+let S={sig:[],notes:[],set:{pairs:[...PAIRS],bal:10000,cur:'USD',mon:true,sim:true,alerts:true}},view='home',open=null,F={q:'',pair:'',dir:'',st:'',from:''};
+const $=id=>document.getElementById(id),esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
+const note=t=>{if(S.set.alerts)S.notes.unshift({t,at:Date.now()})};
+
+function parse(raw){
+ const U=raw.toUpperCase(),err=[],p={tp:[]};
+ const buy=/\bBUY\b/.test(U),sell=/\bSELL\b/.test(U);
+ if(buy&&sell)err.push('Contradictory: both BUY and SELL');else if(!buy&&!sell)err.push('Missing direction');else p.dir=buy?'BUY':'SELL';
+ const found=[...new Set((U.replace(/\bGOLD\b/g,'XAUUSD').match(/\b[A-Z]{3}\/?[A-Z]{3}\b/g)||[]).map(x=>x.replace('/','')).filter(x=>/USD|EUR|GBP|JPY|CHF|AUD|CAD|NZD|XAU|BTC/.test(x)))];
+ p.pair=found[0];
+ if(!p.pair)err.push('Missing trading pair');else if(found.length>1)err.push('Ambiguous: more than one pair');else if(!S.set.pairs.includes(p.pair))err.push('Unsupported or disabled symbol');
+ p.order=/\b(BUY|SELL)\s+(LIMIT|STOP(?!\s*LOSS))\b|\bPENDING\b/.test(U)?'Pending':/\bMARKET\b|\bNOW\b/.test(U)?'Market':'Not stated';
+ const num=(v,n)=>{v=v.trim();if(/^\d+(\.\d+)?$/.test(v)&&+v>0)return +v;err.push('Invalid or ambiguous '+n+' price: '+v)};
+ const seen={};
+ raw.split('\n').forEach(l=>{let m;
+  if(m=l.match(/^\W*(?:entry(?:\s*price)?)\s*[:@=-]?\s*(.+)$/i)){if(seen.e)err.push('More than one entry');seen.e=1;p.entry=num(m[1],'entry')}
+  else if(m=l.match(/^\W*(?:stop\s*loss|s\/?l)\b\s*[:@=-]?\s*(.+)$/i)){if(seen.s)err.push('More than one stop loss');seen.s=1;p.sl=num(m[1],'stop loss')}
+  else if(m=l.match(/^\W*(?:take\s*profit|tp)(?:\s*\d(?![\d.,]))?\s*[:@=-]?\s*(.+)$/i)){const v=num(m[1],'take profit');if(v)p.tp.push(v);seen.t=1}});
+ if(!seen.e)err.push('Missing entry');if(!seen.s)err.push('Missing stop loss');if(!seen.t)err.push('Missing take profit');
+ if(p.dir&&p.entry&&p.sl&&p.tp.length){const d=p.dir=='BUY'?1:-1;if((p.entry-p.sl)*d<=0||p.tp.some(t=>(t-p.entry)*d<=0))err.push('Contradictory: stop or target on the wrong side of entry')}
+ return{p,err};
+}
+const fp=p=>[p.pair,p.dir,p.entry,p.sl,p.tp].join();
+function classify(s){const{p,err}=parse(s.raw);s.p=p;s.err=err;s.st=err.length?'Invalid':S.sig.some(o=>o!==s&&o.at<=s.at&&o.st!='Invalid'&&o.st!='Cancelled'&&fp(o.p)==fp(p))?'Duplicate':'Validated';delete s.res;if(s.st=='Validated'&&S.set.sim)s.st='Simulation pending'}
+function receive(raw,at=Date.now(),sample=false){
+ if(/\bCANCEL/i.test(raw)){const pr=PAIRS.find(x=>raw.toUpperCase().replace('/','').includes(x)),t=pr&&S.sig.find(s=>s.p.pair==pr&&s.st!='Cancelled'&&s.st!='Simulated');
+  if(t){t.st='Cancelled';note(pr+' signal cancelled')}else note('Cancel message needs manual review');return}
+ const s={id:S.sig.reduce((a,x)=>Math.max(a,x.id),1000)+1,raw,at,sample};classify(s);S.sig.unshift(s);
+ note(s.st=='Invalid'?'Invalid signal #'+s.id+': manual review needed':s.st=='Duplicate'?'Duplicate signal #'+s.id:'New signal #'+s.id+' ('+s.p.pair+')');
+}
+function simulate(s){
+ const{entry,sl,tp}=s.p,risk=Math.abs(entry-sl),d=s.p.dir=='BUY'?1:-1;let x=s.id*7919,price=entry,out='Incomplete';
+ for(let i=0;i<60;i++){x=(x*48271)%2147483647;price+=(x/2147483647-.5)*risk*.8;if((price-sl)*d<=0){out='Stop reached';break}if((price-tp[0])*d>=0){out='Target reached';break}}
+ const cash=S.set.bal*.01,pl=out=='Stop reached'?-cash:out=='Target reached'?cash*Math.abs(tp[0]-entry)/risk:null;
+ s.res={out,pl,at:Date.now()};s.st=pl===null?'Simulation pending':'Simulated';note('Simulation #'+s.id+': '+out);
+}
+function sample(){const d=864e5,n=Date.now();
+ [['BUY EURUSD\nEntry: 1.17000\nStop Loss: 1.16500\nTake Profit: 1.18000',4],['SELL GBP/USD @ market\nEntry 1.3400\nSL 1.3450\nTP1 1.3350\nTP2 1.3300',3],['BUY XAUUSD\nEntry: 2650\nStop Loss: 2635\nTake Profit: 2680',2],['SELL USDJPY\nStop Loss: 151.20',1],['BUY EURUSD\nEntry: 1.17000\nStop Loss: 1.16500\nTake Profit: 1.18000',0]].forEach(([r,a])=>receive(r,n-a*d,true));
+ S.sig.slice(2).forEach(s=>s.st=='Simulation pending'&&simulate(s));save()}
+
+const fmt=t=>new Date(t).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
+const money=v=>v===null?'Open':(v>0?'+':'')+v.toFixed(2)+' '+S.set.cur;
+const card=s=>`<div class="card" data-id="${s.id}"><div class="row"><button data-open="${s.id}"><b class="${s.p.dir=='BUY'?'up':s.p.dir=='SELL'?'dn':''}">${s.p.dir||'?'}</b> ${s.p.pair||'Unknown'}</button><span class="${s.st=='Invalid'?'dn':s.st=='Duplicate'?'warn':'up'}">${s.st}</span></div><div class="mut">#${s.id}, ${fmt(s.at)}${s.sample?', sample data':''}${s.edited?', edited':''}</div>${open==s.id?detail(s):''}</div>`;
+const detail=s=>`<pre>${esc(s.raw)}</pre><div>Entry ${s.p.entry??'missing'}, stop ${s.p.sl??'missing'}, targets ${s.p.tp.join(', ')||'missing'}<br>Order type: ${s.p.order}</div>${s.err.map(e=>`<div class="dn">${esc(e)}</div>`).join('')}${s.res?`<div>${s.res.out}: ${money(s.res.pl)}</div>`:''}<textarea rows="4" id="ed">${esc(s.raw)}</textarea><button data-edit="${s.id}">Apply edit</button> <button data-cancel="${s.id}">Cancel signal</button>`;
+const list=a=>a.map(card).join('')||'<div class="card mut">No signals here yet. Paste one on Home.</div>';
+const bars=(title,rows)=>{const m=Math.max(1,...rows.map(r=>r[1]));return`<div class="card"><h2>${title}</h2>${rows.map(([l,v,c])=>`<div class="row"><span class="mut" style="width:80px">${l}</span><span style="flex:1"><span style="display:block;height:8px;border-radius:4px;width:${v/m*100}%;background:var(--${c||'up'})"></span></span><b>${v}</b></div>`).join('')}</div>`};
+const count=f=>S.sig.filter(f).length,done=()=>S.sig.filter(s=>s.res&&s.res.pl!==null);
+function curve(){const a=done().sort((x,y)=>x.at-y.at);let t=0;const v=[0,...a.map(s=>t+=s.res.pl)],lo=Math.min(...v),r=Math.max(...v)-lo||1;return`<div class="card"><h2>Hypothetical performance</h2><svg viewBox="0 0 300 80" width="100%" role="img" aria-label="Cumulative hypothetical result"><polyline fill="none" stroke="#35d69a" stroke-width="2" points="${v.map((n,i)=>i*296/Math.max(1,v.length-1)+2+','+(76-(n-lo)/r*72)).join(' ')}"/></svg><div>${money(t)} <span class="mut">sample prices, not real profit</span></div></div>`}
+const opts=(a,v,all)=>`<option value="">${all}</option>`+a.map(x=>`<option ${x==v?'selected':''}>${x}</option>`).join('');
+function filtered(){return S.sig.filter(s=>(!F.q||s.raw.toLowerCase().includes(F.q.toLowerCase()))&&(!F.pair||s.p.pair==F.pair)&&(!F.dir||s.p.dir==F.dir)&&(!F.st||s.st==F.st)&&(!F.from||s.at>=new Date(F.from)))}
+
+const V={
+home:()=>`<h1>Your signals. Your control.</h1>
+<div class="card"><div class="row"><span>Telegram</span><b class="dn">Not connected</b></div><div class="row"><span>MT5 demo</span><b class="dn">Not connected</b></div><div class="row"><span>Monitoring (this prototype)</span><b class="${S.set.mon?'up':'warn'}">${S.set.mon?'On':'Off'}</b></div><button data-go="set">What setup needs</button></div>
+<div class="card"><h2>Test a message</h2><textarea id="msg" rows="5" placeholder="BUY EURUSD&#10;Entry: 1.17000&#10;Stop Loss: 1.16500&#10;Take Profit: 1.18000"></textarea><button class="pri" id="add">Read signal</button> <span class="warn" id="say"></span></div>
+<div class="grid">${[['Received',S.sig.length],['Valid',count(s=>!['Invalid','Duplicate','Cancelled'].includes(s.st))],['Invalid',count(s=>s.st=='Invalid')],['Duplicate',count(s=>s.st=='Duplicate')],['Simulated',done().length],['Wins / losses',count(s=>s.res?.pl>0)+' / '+count(s=>s.res?.pl<0)]].map(([l,v])=>`<div class="card"><span class="mut">${l}</span><b>${v}</b></div>`).join('')}</div>${curve()}<h2>Recent signals</h2>${list(S.sig.slice(0,3))}<div class="card"><h2>Recent activity</h2>${S.notes.slice(0,4).map(n=>`<div>${n.t}</div>`).join('')||'Nothing yet'}</div>`,
+sig:()=>`<h1>Signals</h1><input id="q" data-f="q" placeholder="Search message text" value="${esc(F.q)}"><div class="grid"><select data-f="pair">${opts(PAIRS,F.pair,'All pairs')}</select><select data-f="dir">${opts(['BUY','SELL'],F.dir,'BUY and SELL')}</select><select data-f="st">${opts(['Validated','Invalid','Duplicate','Cancelled','Simulation pending','Simulated'],F.st,'All statuses')}</select><input type="date" aria-label="From date" data-f="from" value="${F.from}"></div><div id="list">${list(filtered())}</div>`,
+sim:()=>`<h1>Simulator</h1><div class="card warn">Demo only. Sample price paths, assumed fill at entry, 1% risk, first target only. No spread or slippage. No orders are sent.</div>${S.sig.filter(s=>s.st=='Simulation pending'||s.res).map(s=>card(s)+(s.res?'':S.set.sim?`<button class="pri" data-run="${s.id}">Simulate #${s.id}</button>`:'<div class="mut">Simulation is off</div>')).join('')||'<div class="card">No valid signals to simulate.</div>'}`,
+hist:()=>`<h1>History</h1>${bars('Signals by day',Object.entries(S.sig.reduce((a,s)=>{const k=new Date(s.at).toLocaleDateString([],{month:'short',day:'numeric'});a[k]=(a[k]||0)+1;return a},{})).reverse().slice(-7))}${bars('Direction',[['BUY',count(s=>s.p.dir=='BUY')],['SELL',count(s=>s.p.dir=='SELL'),'dn']])}${bars('Validity',[['Valid',count(s=>!['Invalid','Duplicate'].includes(s.st))],['Invalid',count(s=>s.st=='Invalid'),'dn']])}${curve()}${list(S.sig)}`,
+note:()=>`<h1>Notifications</h1>${S.notes.map(n=>`<div class="card">${n.t}<div class="mut">${fmt(n.at)}</div></div>`).join('')||'<div class="card">No alerts yet.</div>'}`,
+set:()=>`<h1>Settings</h1><div class="card"><h2>Preferred pairs</h2>${PAIRS.map(p=>`<label style="display:inline-block;width:48%"><input type="checkbox" data-pair="${p}" ${S.set.pairs.includes(p)?'checked':''}>${p}</label>`).join('')}<label>Starting balance<input type="number" min="1" data-s="bal" value="${S.set.bal}"></label><label>Display currency (label only, no conversion)<select data-s="cur">${['USD','EUR','GBP'].map(c=>`<option ${c==S.set.cur?'selected':''}>${c}</option>`).join('')}</select></label>${[['mon','Monitoring'],['sim','Simulation'],['alerts','In-app notifications']].map(([k,l])=>`<div><label><input type="checkbox" data-s="${k}" ${S.set[k]?'checked':''}>${l}</label></div>`).join('')}<div class="warn">Simulations may differ greatly from real trading.</div></div>
+<div class="card"><h2>Connect Telegram</h2>Needs a BotFather bot token, the channel admin adding your bot, and a Python backend holding the token. The Bot API doesn’t report deleted channel posts. Never share your login code.</div><div class="card"><h2>Connect MT5 demo</h2>Needs a Windows computer running the MT5 terminal and a read-only Python service. Balance and equity appear only once connected.</div><div class="card"><h2>Access and data</h2>Owner login is on. Signals shown here still stay in this browser until the next stage.<br><button id="reset">Clear all data</button></div>`};
+const NAV=[['home','Home'],['sig','Signals'],['sim','Simulator'],['hist','History'],['note','Notifications','desk'],['set','Settings']];
+function draw(){$('app').innerHTML=V[view]();$('nav').innerHTML=NAV.map(([k,l,c])=>`<button data-go="${k}" class="${c||''} ${k==view?'on':''}">${l}</button>`).join('')}
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset,by=i=>S.sig.find(s=>s.id==i);
+ if(d.go){view=d.go;open=null;scrollTo(0,0)}else if(b.id=='bell')view='note';
+ else if(d.open)open=open==d.open?null:d.open;
+ else if(d.run)simulate(by(d.run));
+ else if(d.cancel){by(d.cancel).st='Cancelled';note('Signal #'+d.cancel+' cancelled')}
+ else if(d.edit){const s=by(d.edit);s.raw=$('ed').value;s.edited=true;classify(s);note('Signal #'+s.id+' edited')}
+ else if(b.id=='add'){const t=$('msg').value.trim();if(!t||!S.set.mon){$('say').textContent=t?'Turn monitoring on in Settings.':'Paste a message first.';return}receive(t)}
+ else if(b.id=='reset'){if(!b.dataset.sure){b.dataset.sure=1;b.textContent='Tap again to clear';return}S.sig=[];S.notes=[]}
+ else return;save();draw()});
+document.addEventListener('input',e=>{const f=e.target.dataset.f;if(f){F[f]=e.target.value;$('list').innerHTML=list(filtered())}});
+document.addEventListener('change',e=>{const t=e.target,k=t.dataset.s,p=t.dataset.pair;if(p)S.set.pairs=t.checked?[...S.set.pairs,p]:S.set.pairs.filter(x=>x!=p);else if(k)S.set[k]=t.type=='checkbox'?t.checked:k=='bal'?Math.max(1,+t.value||10000):t.value;else return;save()});
+let had=false;try{const r=localStorage.getItem(KEY);if(r){S=JSON.parse(r);had=true}}catch(e){}
+if(!had)sample();draw();
+</script><form id="login" style="max-width:340px;margin:18vh auto;padding:16px"><h1>SignalBridge</h1><input id="em" type="email" placeholder="Email" autocomplete="username" required><input id="pw" type="password" placeholder="Password" autocomplete="current-password" required><button class="pri">Sign in</button><p class="warn" id="lm"></p></form>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script>window.SB_URL='https://pebhtcbyiecdvelqpjmd.supabase.co';window.SB_KEY='sb_publishable_FyC9KsdcKJEa6fr1DrOo_g_q31NRn03';</script>
+<script>
+const shell=()=>document.querySelectorAll('header,main,nav');shell().forEach(e=>e.style.display='none');
+const sb=supabase.createClient(window.SB_URL,window.SB_KEY),say=t=>document.getElementById('lm').textContent=t;
+async function enter(){const{data:{session}}=await sb.auth.getSession();if(!session)return;
+const{data,error}=await sb.from('owner_profile').select('user_id').maybeSingle();
+if(error||!data){await sb.auth.signOut();say('This account is not the owner, or setup is incomplete.');return}
+document.getElementById('login').style.display='none';shell().forEach(e=>e.style.display='');
+document.getElementById('bell').insertAdjacentHTML('beforebegin','<button id="out" style="margin-left:auto;margin-right:8px">Log out</button>');
+document.getElementById('out').onclick=async()=>{await sb.auth.signOut();location.reload()}}
+document.getElementById('login').onsubmit=async e=>{e.preventDefault();say('Signing in…');const{error}=await sb.auth.signInWithPassword({email:document.getElementById('em').value,password:document.getElementById('pw').value});if(error){say(error.message);return}say('');enter()};
+enter();
+</script>
+</body></html>
